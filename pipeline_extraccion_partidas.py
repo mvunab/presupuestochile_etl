@@ -6,11 +6,14 @@ import requests
 
 from dagster_test import extraccion as ex
 from dagster_test import fuente_dipres as dipres
+from dagster_test import transferencia_minio as minio
 
 partidas_2027 = dg.DynamicPartitionsDefinition(name="partidas_2027")
 MAX_DESCARGAS_DIARIAS = 3
 LOTE = "dipres/lote"
 CLAVE = "dipres/partida"
+ORIGEN = "dipres/origen"
+DIARIO = "diario"
 
 
 def registrar_nombres(instancia, organismos):
@@ -169,10 +172,34 @@ verificar_partidas_2027 = dg.define_asset_job(
     "verificar_partidas_2027", selection=dg.AssetSelection.checks(check_integridad_catalogo),
     executor_def=dg.in_process_executor,
 )
+
+
+@dg.op
+def sincronizar_minio(context: dg.OpExecutionContext):
+    resumen = minio.sincronizar(lote=context.run.tags.get(LOTE))
+    metadata = {
+        **resumen, "destino": minio.DESTINO,
+        "errores": dg.MetadataValue.json(resumen["errores"]),
+    }
+    if resumen["pendientes"]:
+        raise dg.Failure("Quedan versiones pendientes de verificar en MinIO", metadata=metadata)
+    context.add_output_metadata(metadata)
+    context.log.info(
+        "MinIO: %d cargados, %d ya presentes", resumen["cargados"], resumen["existentes"],
+    )
+
+
+@dg.job(executor_def=dg.in_process_executor)
+def cargar_dipres_minio():
+    """Publica en MinIO versiones nuevas, actualizadas y pendientes."""
+    sincronizar_minio()
+
+
 extraccion_diaria_2027 = dg.ScheduleDefinition(
     name="extraccion_diaria_2027", job=catalogar_partidas_2027,
     cron_schedule="0 6 * * *", execution_timezone=ex.ZONA,
     default_status=dg.DefaultScheduleStatus.RUNNING,
+    tags={ORIGEN: DIARIO},
 )
 
 
@@ -187,9 +214,9 @@ def solicitud(lote, clave=None):
 
 
 @dg.sensor(
-    jobs=[descargar_partida_2027, verificar_partidas_2027],
+    jobs=[descargar_partida_2027, verificar_partidas_2027, cargar_dipres_minio],
     minimum_interval_seconds=15, default_status=dg.DefaultSensorStatus.RUNNING,
-    description="Despacha hasta tres partidas simultáneas y evalúa el catálogo al finalizar.",
+    description="Termina las partidas, evalúa el catálogo y publica el lote diario en MinIO.",
 )
 def sensor_partidas_2027(context: dg.SensorEvaluationContext):
     # Una instancia temporal recién iniciada aún no tiene claves dinámicas.
@@ -216,6 +243,17 @@ def sensor_partidas_2027(context: dg.SensorEvaluationContext):
     activas = sum(not r.is_finished for r in corridas)
     if pendientes or activas:
         return [solicitud(lote, c) for c in pendientes[:max(0, MAX_DESCARGAS_DIARIAS - activas)]]
+    if corrida.tags.get(ORIGEN) == DIARIO:
+        controles = context.instance.get_runs(filters=dg.RunsFilter(
+            job_name=verificar_partidas_2027.name, tags={LOTE: lote},
+        ), limit=1)
+        if not controles:
+            return [solicitud(lote)]
+        if not controles[0].is_finished:
+            return dg.SkipReason("Esperando la verificación del catálogo")
+        context.update_cursor(lote)
+        return [dg.RunRequest(
+            job_name=cargar_dipres_minio.name, run_key=f"{lote}/minio", tags={LOTE: lote},
+        )]
     context.update_cursor(lote)
     return [solicitud(lote)]
-
