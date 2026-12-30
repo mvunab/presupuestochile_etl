@@ -1,0 +1,111 @@
+
+services:
+  # Almacenamiento de objetos: MinIO AIStor Free
+  minio:
+    image: quay.io/minio/aistor/minio:latest
+    container_name: dipres-minio
+    restart: unless-stopped
+
+    command:
+      - minio
+      - server
+      - /mnt/data
+      - --console-address
+      - ":9001"
+      - --license
+      - /minio.license
+
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?Configura MINIO_ROOT_USER en .env}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?Configura MINIO_ROOT_PASSWORD en .env}
+
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+
+    volumes:
+      - minio_data:/mnt/data
+      - type: bind
+        source: ./minio.license
+        target: /minio.license
+        read_only: true
+        bind:
+          create_host_path: false
+
+    healthcheck:
+      test:
+        - CMD
+        - curl
+        - -f
+        - http://localhost:9000/minio/health/live
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 20s
+
+  # Dagster: extracción, orquestación y transferencia a MinIO
+  dagster:
+    build:
+      context: .
+      dockerfile: Dockerfile
+
+    container_name: dipres-dagster
+    restart: unless-stopped
+
+    depends_on:
+      minio:
+        condition: service_healthy
+
+    ports:
+      - "127.0.0.1:3000:3000"
+
+    environment:
+      DAGSTER_HOME: /opt/dagster/dagster_home
+      DIPRES_DATOS_DIR: /app/data
+
+      DIPRES_MINIO_ENDPOINT: minio:9000
+      DIPRES_MINIO_ACCESS_KEY: dipres-dagster
+      DIPRES_MINIO_SECRET_KEY: ${DIPRES_MINIO_DAGSTER_SECRET:?Configura DIPRES_MINIO_DAGSTER_SECRET en .env}
+      DIPRES_MINIO_SECURE: "false"
+
+    volumes:
+      - dipres_data:/app/data
+      - dagster_home:/opt/dagster/dagster_home
+
+  # Inicialización: crea el usuario limitado que utilizará Dagster.
+  # Se ejecuta manualmente una sola vez, después de iniciar MinIO.
+  minio-init:
+    profiles:
+      - setup
+
+    build:
+      context: .
+      dockerfile: Dockerfile
+
+    depends_on:
+      minio:
+        condition: service_healthy
+
+    command:
+      - uv
+      - run
+      - python
+      - cargar_minio.py
+      - --configurar-dagster
+
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?Configura MINIO_ROOT_USER en .env}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?Configura MINIO_ROOT_PASSWORD en .env}
+
+      DIPRES_MINIO_ENDPOINT: minio:9000
+      DIPRES_MINIO_CLAVE_DAGSTER: ${DIPRES_MINIO_DAGSTER_SECRET:?Configura DIPRES_MINIO_DAGSTER_SECRET en .env}
+
+volumes:
+  # Archivos PDF y Excel descargados, más SQLite
+  dipres_data:
+
+  # Estado interno de Dagster
+  dagster_home:
+
+  # Datos persistentes de MinIO
+  minio_data:

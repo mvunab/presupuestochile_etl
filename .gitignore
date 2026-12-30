@@ -228,3 +228,7 @@ credencial.xml
 dagster.xml
 *.pem
 *.key
+
+
+#clave minio
+minio.license

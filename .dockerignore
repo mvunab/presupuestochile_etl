@@ -1,0 +1,35 @@
+
+# Git
+.git
+.gitignore
+
+# Entornos virtuales
+.venv
+venv
+__pycache__
+*.py[cod]
+
+# Configuración y secretos
+.env
+.env.*
+!.env.example
+
+# Datos locales: se montarán mediante volúmenes
+data/
+*.sqlite
+*.sqlite3
+*.db
+
+# Archivos temporales y registros
+*.log
+.tmp_dagster_home*
+.pytest_cache
+.mypy_cache
+.ruff_cache
+
+# Pruebas: no son necesarias dentro de la imagen de ejecución
+tests/
+
+# Archivos del sistema
+.DS_Store
+Thumbs.db
