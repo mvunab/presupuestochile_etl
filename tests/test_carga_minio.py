@@ -1,4 +1,5 @@
 import io
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -103,3 +104,27 @@ class TestCargaMinio(unittest.TestCase):
         with ex.conexion() as db:
             destinos = {r["destino"] for r in db.execute("SELECT destino FROM minio_cargas")}
         self.assertEqual(destinos, {"s3://dipres/dipres2027-raw/", "s3://dipres-2027/dipres2027-raw/"})
+
+    def test_credencial_de_contenedor_usa_endpoint_y_tls_configurados(self):
+        entorno = {
+            "DIPRES_MINIO_ENDPOINT": "minio:9000",
+            "DIPRES_MINIO_ACCESS_KEY": "usuario-prueba",
+            "DIPRES_MINIO_SECRET_KEY": "clave-simulada",
+            "DIPRES_MINIO_SECURE": "true",
+        }
+        with patch.dict(os.environ, entorno, clear=True), patch.object(minio, "cliente") as cliente:
+            resultado = minio.credencial_dagster()
+        self.assertIs(resultado, cliente.return_value)
+        cliente.assert_called_once_with("minio:9000", "usuario-prueba", "clave-simulada", secure=True)
+
+    def test_credencial_de_contenedor_incompleta_falla_antes_de_conectar(self):
+        with patch.dict(os.environ, {"DIPRES_MINIO_ACCESS_KEY": "usuario-prueba"}, clear=True):
+            with self.assertRaisesRegex(ValueError, "ACCESS_KEY y DIPRES_MINIO_SECRET_KEY"):
+                minio.credencial_dagster()
+
+    def test_endpoint_externo_requiere_credencial_explicita(self):
+        with patch.dict(os.environ, {"DIPRES_MINIO_ENDPOINT": "minio:9000"}, clear=True):
+            with patch.object(minio.subprocess, "run") as abrir_credencial:
+                with self.assertRaisesRegex(ValueError, "DIPRES_MINIO_ACCESS_KEY"):
+                    minio.credencial_dagster()
+                abrir_credencial.assert_not_called()

@@ -12,13 +12,12 @@ from urllib3.exceptions import HTTPError
 
 from dagster_test import extraccion as ex
 
-ANIO_PRESUPUESTO = "2027"
-BUCKET = f"dipres-{ANIO_PRESUPUESTO}"
-PREFIJO = f"dipres{ANIO_PRESUPUESTO}-raw/"
+BUCKET = f"dipres-{ex.ANIO_PRESUPUESTO}"
+PREFIJO = f"dipres{ex.ANIO_PRESUPUESTO}-raw/"
 DESTINO = f"s3://{BUCKET}/{PREFIJO}"
 ENDPOINT = "127.0.0.1:9000"
 USUARIO_DAGSTER = "dipres-dagster"
-POLITICA_DAGSTER = f"dipres-carga-raw-{ANIO_PRESUPUESTO}"
+POLITICA_DAGSTER = f"dipres-carga-raw-{ex.ANIO_PRESUPUESTO}"
 FORMATOS = {".pdf": "application/pdf", ".xls": "application/vnd.ms-excel"}
 
 
@@ -30,7 +29,7 @@ class Original:
 
     def ubicacion(self):
         ruta = (ex.DATOS / self.ruta_local).resolve(strict=True)
-        relativa = ruta.relative_to((ex.DATOS / "raw" / ANIO_PRESUPUESTO).resolve())
+        relativa = ruta.relative_to((ex.DATOS / "raw" / ex.ANIO_PRESUPUESTO).resolve())
         if ruta.suffix.lower() not in FORMATOS:
             raise ValueError(f"Formato fuera del inventario PDF/XLS: {ruta}")
         with ruta.open("rb") as archivo:
@@ -43,13 +42,27 @@ def conexiones_http():
     return PoolManager(timeout=Timeout(connect=2, read=15), retries=False)
 
 
-def cliente(endpoint, usuario, clave):
-    return Minio(endpoint, usuario, clave, secure=False, region="us-east-1",
+def cliente(endpoint, usuario, clave, *, secure=False):
+    return Minio(endpoint, usuario, clave, secure=secure, region="us-east-1",
                  http_client=conexiones_http())
 
 
 def credencial_dagster():
-    archivo = Path(os.environ["LOCALAPPDATA"]) / "DagsterDipresMinIO" / "dagster.xml"
+    endpoint = os.environ.get("DIPRES_MINIO_ENDPOINT", ENDPOINT)
+    usuario = os.environ.get("DIPRES_MINIO_ACCESS_KEY")
+    clave = os.environ.get("DIPRES_MINIO_SECRET_KEY")
+    tls = os.environ.get("DIPRES_MINIO_SECURE", "false").strip().lower()
+    if tls not in {"true", "false"}:
+        raise ValueError("DIPRES_MINIO_SECURE debe ser true o false")
+    if usuario or clave:
+        if not (usuario and clave):
+            raise ValueError("Configura DIPRES_MINIO_ACCESS_KEY y DIPRES_MINIO_SECRET_KEY juntos")
+        return cliente(endpoint, usuario, clave, secure=tls == "true")
+
+    localappdata = os.environ.get("LOCALAPPDATA")
+    if os.name != "nt" or not localappdata or endpoint != ENDPOINT or tls == "true":
+        raise ValueError("Configura DIPRES_MINIO_ACCESS_KEY y DIPRES_MINIO_SECRET_KEY")
+    archivo = Path(localappdata) / "DagsterDipresMinIO" / "dagster.xml"
     if not archivo.is_file():
         raise ValueError("Falta la credencial local. Ejecuta minio-local.ps1 -ConfigurarDagster.")
     # Windows descifra la credencial para la misma cuenta que ejecuta Dagster.

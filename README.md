@@ -9,7 +9,8 @@ ejemplo un par PDF y Excel en pesos y otro en dólares.
 
 1. **Dagster descubre y descarga.** A las 06:00 de Santiago, el flujo revisa el
    catálogo de DIPRES y guarda los enlaces directos. Dagster ejecuta la
-   extracción de cada partida por separado, con hasta tres partidas en paralelo. Los originales se guardan en `data/raw/2027/`.
+   extracción de cada partida por separado, con hasta tres partidas en paralelo. Los originales se guardan en
+   `data/raw/2027/`.
 2. **SQLite registra lo ocurrido.** La base local
    `data/metadata/dipres_2027_extract.sqlite` sirve de historial auxiliar.
    Guarda el catálogo, la ruta de cada versión y su huella SHA-256, que permite
@@ -35,16 +36,37 @@ conservar distintas versiones de un mismo documento.
 
 | Archivo | Función |
 | --- | --- |
-| [`pipeline_extraccion_partidas.py`](pipeline_extraccion_partidas.py) | Define el flujo de Dagster y lanza la publicación en MinIO al cerrar el lote diario. |
+| [`src/dagster_test/defs/pipeline_extraccion_partidas.py`](src/dagster_test/defs/pipeline_extraccion_partidas.py) | Define el flujo de Dagster y lanza la publicación en MinIO al cerrar el lote diario. |
+| [`src/dagster_test/definitions.py`](src/dagster_test/definitions.py) | Es el punto de entrada que carga las definiciones de Dagster. |
+| [`src/dagster_test/fuente_dipres.py`](src/dagster_test/fuente_dipres.py) | Descubre los enlaces oficiales y descarga sus archivos por HTTPS. |
+| [`src/dagster_test/extraccion.py`](src/dagster_test/extraccion.py) | Valida y guarda los originales. Registra el catálogo, las versiones y los resultados en SQLite. |
 | [`src/dagster_test/transferencia_minio.py`](src/dagster_test/transferencia_minio.py) | Lee el historial SQLite, elige qué versiones publicar y verifica las copias en MinIO. |
 | [`cargar_minio.py`](cargar_minio.py) | Permite hacer la carga inicial o revisar el inventario manualmente. También configura el acceso de Dagster al bucket. |
 | [`minio-local.ps1`](minio-local.ps1) | Inicia MinIO en Windows y usa las credenciales guardadas en el perfil local. |
-| [`requirements-minio.txt`](requirements-minio.txt) | Enumera las dependencias de Python para la subida. |
+| [`pyproject.toml`](pyproject.toml) y [`uv.lock`](uv.lock) | Declaran y fijan las dependencias del proyecto. |
 | [`tests/test_carga_minio.py`](tests/test_carga_minio.py) | Comprueba la subida de versiones nuevas y modificadas, la ausencia de duplicados y la recuperación de cargas pendientes. |
 
-Estos archivos se incorporan al proyecto de extracción `dagster_test`.
-El pipeline vive en `src/dagster_test/defs/` cuando se integra al proyecto y
-usa los módulos de extracción y el historial SQLite compartido con la subida.
+## Base para Docker
+
+El flujo está probado con **Python 3.14.7** y **Dagster 1.13.35**.
+[`.python-version`](.python-version) fija la versión de Python. Usa
+`uv sync --locked` para instalar la versión de Dagster y las demás
+dependencias del archivo de bloqueo. El módulo para cargar las definiciones
+es `dagster_test.definitions`.
+
+El contenedor puede configurar estos valores al arrancar.
+
+| Variable | Uso |
+| --- | --- |
+| `DAGSTER_HOME` | Ruta de un volumen persistente para el historial de Dagster. |
+| `DIPRES_DATOS_DIR` | Ruta del volumen compartido por la extracción y la carga. Contiene los originales y SQLite. |
+| `DIPRES_MINIO_ENDPOINT` | Dirección de MinIO desde el contenedor, por ejemplo `minio:9000` si ese es el nombre del servicio. |
+| `DIPRES_MINIO_ACCESS_KEY` y `DIPRES_MINIO_SECRET_KEY` | Credenciales de la cuenta de Dagster, inyectadas al arrancar el contenedor. |
+| `DIPRES_MINIO_SECURE` | Usa `true` si ese endpoint habla HTTPS. Su valor predeterminado es `false`. |
+
+La cuenta de Dagster necesita acceso al bucket `dipres-2027`, bajo el prefijo
+`dipres2027-raw/`. En Windows, `minio-local.ps1` sigue configurando la cuenta
+local y guardando la credencial en el perfil del usuario.
 
 ## Cómo seguirá el flujo por partida
 
